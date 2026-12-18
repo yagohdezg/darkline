@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::brand;
 use reader_i18n::t;
 use rune::{Color, Cursor, El, Icon, Pixels, ScrollSpec, TextStyle, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 use std::sync::{Mutex, OnceLock};
 
@@ -333,7 +333,7 @@ fn credits(k: &Kit) -> El {
         .child(text(t::about_acknowledgements()).font(display(k, 20.0)).color(c.text_strong).mt(6.0))
         .child(text(t::about_licence_text(brand::NAME)).font(k.ty.ui).color(c.text_muted).wrap().w_full())
         .child(text(t::about_crates(*n as u64)).font(k.ty.ui).color(c.text_base).wrap().w_full())
-        .child(col().w_full().grow(1.0).min_h(0.0).radius(8.0).fill(c.layer_02).padding(12.0).scroll(ScrollSpec::default()).child(text(list.clone()).font(TextStyle { size: 11.0, ..k.ty.mono }.lh(16.0)).color(c.text_muted).selectable(true).wrap().w_full()))
+        .child(col().w_full().grow(1.0).min_h(0.0).radius(8.0).fill(c.layer_02).padding(12.0).scroll(ScrollSpec::default()).child(text(list.clone()).font(TextStyle { size: 11.0, ..k.ty.mono }.lh(16.0)).color(c.text_muted).selectable(true).wrap().w_full()).scroll_bar(k))
 }
 
 /// The card, over the window's other layers.

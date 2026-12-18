@@ -26,7 +26,7 @@ use reader_ops::edit::EditDoc;
 use reader_ops::edit::forms::FormField;
 use rune::time::Instant;
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, ScrollBar, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::time::Duration;
 
@@ -1202,7 +1202,7 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
             if let Some(warning) = warning {
                 words = words.child(text(truncate(&warning, MAX_WORDS)).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().selectable(true).w_full().pt(8.0).key("script-link-leak-warning"));
             }
-            d = d.child(words);
+            d = d.child(words.scroll_bar(k));
         }
         // A reset's words are short: the dialog's description (under its title) says them.
         Ask::Reset { .. } => d = d.description(body),
@@ -1241,7 +1241,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
         .max_h(120.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
         .child(text(t::submit_about(&p.display_url)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("submit-about"));
-    d = d.child(address);
+    d = d.child(address.scroll_bar(k));
     if p.whole_document {
         d = d.child(text(t::submit_whole_heading()).font(k.ty.small_medium).color(k.c.text_muted).w_full().px(16.0).pt(4.0).key("submit-whole-heading"));
         d = d.child(text(t::submit_whole_pdf()).font(k.ty.ui).color(k.c.text_base).w_full().px(16.0).pb(8.0).key("submit-whole-pdf"));
@@ -1254,7 +1254,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
             for (i, (name, value)) in p.fields.iter().enumerate() {
                 list = list.child(text(format!("{name}: {value}")).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().py(2.0).key(format!("submit-field-{i}")));
             }
-            d = d.child(list);
+            d = d.child(list.scroll_bar(k));
         }
     }
     let actions = row()

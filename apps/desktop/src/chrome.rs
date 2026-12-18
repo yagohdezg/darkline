@@ -1552,14 +1552,15 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, content: El) -> El {
 /// The window's body under the band: the outline (when open) beside the frame. Everything in
 /// it changes at once (Deadbolt's rule): a sidebar that slid open would resize the pages, and
 /// lay them out again, on every frame of the slide.
-pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), content: El) -> El {
+pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, content: El) -> El {
     let side = sidebar(s, k, dark);
     let shown = side.is_some();
     // Notes on the right (`edit::notes`), as the pages and outline are on the left.
     let notes = crate::edit::notes::sidebar(s, k);
     let right = notes.is_some();
     let resize = resize(s, window, shown, right);
-    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(resize);
+    let edges = crate::viewer::edge_bars(s, window, body_y, right);
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).pt(INSET).pb(INSET).instant_changes().children(side).child(frame(s, k, shown, right, content)).children(notes).children(edges).children(resize);
     // Under Settings: Tab doesn't walk into the toolbar and pages it covers.
     if s.settings.open { body.inert() } else { body }
 }

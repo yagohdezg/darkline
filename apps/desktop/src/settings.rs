@@ -15,7 +15,7 @@ mod pages;
 use crate::app::App;
 use reader_i18n::t;
 use rune::{Color, El, Icon, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 
 pub(crate) use pages::reveal_words;
@@ -336,7 +336,7 @@ pub fn screen(s: &App, k: &Kit, (width, height): (f32, f32), layer: &mut Vec<El>
         return;
     }
     let top = crate::chrome::TITLEBAR_H;
-    let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(inner);
+    let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(inner).scroll_bar(k);
     let narrow = width > 0.0 && width < 800.0;
     let body = if narrow {
         let bar = row()

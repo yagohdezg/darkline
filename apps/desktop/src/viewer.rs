@@ -354,13 +354,23 @@ fn bar_at(v: &View, viewport: [f32; 2], x: f32, y: f32, reach: f32) -> Option<us
 /// The pointer over a pane, before `nav::hover`: near a scroll bar's edge it brings an overlay
 /// bar up; on the bar's strip the thumb widens, the pointer is an arrow, and a press takes the
 /// bar rather than the pages (`bar_drag`). True when the move is the bar's.
-fn bar_hover(s: &mut App, p: &PointerEvent, tx: &mut rune::Tx) -> bool {
+fn bar_hover(s: &mut App, bit: u8, p: &PointerEvent, tx: &mut rune::Tx) -> bool {
     let viewport = s.viewport;
+    if let Some(v) = s.tab_mut().map(|t| &mut t.view) {
+        v.bar_in |= bit;
+    }
     let Some(tab) = s.tab() else { return false };
     if tab.view.bar_press.is_some() {
-        tx.live_only();
-        return true;
+        if p.pressing {
+            tx.live_only();
+            return true;
+        }
+        // A release was lost (for example across focus change): let go instead of sticking.
+        if let Some(v) = s.tab_mut().map(|t| &mut t.view) {
+            v.bar_press = None;
+        }
     }
+    let Some(tab) = s.tab() else { return false };
     // Not while another drag (a selection) passes the edge.
     let on = bars_on(s, tab) && !p.pressing;
     let near = on && bar_at(&tab.view, viewport, p.x, p.y, BAR_REVEAL).is_some();
@@ -384,6 +394,26 @@ fn bar_hover(s: &mut App, p: &PointerEvent, tx: &mut rune::Tx) -> bool {
         v.nav.over_link = None;
     }
     true
+}
+
+/// The pointer entered or left one of the pane's scroll-bar regions (1 pane, 2 right gutter,
+/// 4 bottom gutter): leaving one region while entering another in the same frame keeps the bar.
+fn bar_region(s: &mut App, bit: u8, inside: bool, tx: &mut rune::Tx) {
+    let Some(v) = s.tab_mut().map(|t| &mut t.view) else {
+        tx.live_only();
+        return;
+    };
+    if inside {
+        v.bar_in |= bit;
+        tx.live_only();
+        return;
+    }
+    v.bar_in &= !bit;
+    if v.bar_in == 0 {
+        bar_leave(s, tx);
+    } else {
+        tx.live_only();
+    }
 }
 
 /// The pointer left the pane: a bar it held up fades, its thumb narrows.
@@ -425,6 +455,12 @@ fn bar_drag(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
     }
     let Some(v) = s.tab().map(|t| &t.view) else { return false };
     let Some((a, grab)) = v.bar_press else { return false };
+    if d.phase == Phase::Up && d.cancelled {
+        if let Some(v) = s.tab_mut().map(|t| &mut t.view) {
+            v.clear_bar(viewport);
+        }
+        return true;
+    }
     let mut moved = false;
     if let Some(t) = v.bar_track(a, viewport) {
         let mut by = [0.0; 2];
@@ -446,6 +482,234 @@ fn bar_drag(s: &mut App, d: &Drag, tx: &mut rune::Tx) -> bool {
         _ => {}
     }
     true
+}
+
+/// Which split pane and pane-local coordinate along `axis` (1 vertical on the right gutter,
+/// 0 horizontal on the bottom gutter) owns a point `along` from the canvas's top or left.
+fn edge_target(s: &App, axis: usize, along: f32) -> Option<(Option<usize>, f32)> {
+    if !crate::split::shown(s) {
+        return Some((None, along));
+    }
+    let sp = s.split.as_ref()?;
+    if !crate::split::two(s) {
+        let side = if sp.choosing() { 1 } else { sp.focus };
+        let off = if axis == 1 { crate::split::HEADER } else { 0.0 };
+        return Some((Some(side), along - off));
+    }
+    let sizes = crate::split::pane_sizes(s.canvas, sp);
+    if axis == 1 {
+        if sp.stacked {
+            let split_at = sizes[0][1] + crate::split::HEADER;
+            if along < split_at {
+                Some((Some(0), along - crate::split::HEADER))
+            } else {
+                Some((Some(1), along - (split_at + 1.0) - crate::split::HEADER))
+            }
+        } else {
+            Some((Some(1), along - crate::split::HEADER))
+        }
+    } else if sp.stacked {
+        Some((Some(1), along))
+    } else if along < sizes[0][0] {
+        Some((Some(0), along))
+    } else {
+        Some((Some(1), along - (sizes[0][0] + 1.0)))
+    }
+}
+
+/// Pane-local coordinate along `axis` for a previously captured `side` (used while dragging from
+/// the outer gutter so pointer travel past the divider or window edge stays locked to that pane).
+fn edge_along_for(s: &App, axis: usize, side: Option<usize>, along: f32) -> f32 {
+    if !crate::split::shown(s) {
+        return along;
+    }
+    let Some(sp) = s.split.as_ref() else { return along };
+    if !crate::split::two(s) {
+        return if axis == 1 { along - crate::split::HEADER } else { along };
+    }
+    let sizes = crate::split::pane_sizes(s.canvas, sp);
+    match (axis, sp.stacked, side) {
+        (1, true, Some(1)) => along - (sizes[0][1] + crate::split::HEADER + 1.0) - crate::split::HEADER,
+        (1, _, _) => along - crate::split::HEADER,
+        (0, false, Some(1)) => along - (sizes[0][0] + 1.0),
+        _ => along,
+    }
+}
+
+/// Whether the pane on `side` shows an overflowing scroll bar on `axis`.
+fn side_has_bar(s: &App, side: Option<usize>, axis: usize) -> bool {
+    let sp = s.split.as_ref();
+    let is_other = matches!((side, sp), (Some(side), Some(sp)) if sp.focus != side && crate::split::other(s).is_some());
+    let shown = if is_other { crate::split::other_view(s) } else { s.tab().map(|t| (t, &t.view)) };
+    let Some((tab, v)) = shown else { return false };
+    if !bars_on(s, tab) {
+        return false;
+    }
+    let vp = if is_other { v.viewport } else { s.viewport };
+    v.bar_track(axis, vp).is_some()
+}
+
+/// Transparent edge strips covering the outer frame inset beside the right and bottom scroll bars
+/// so slamming the pointer to a maximized window's screen edge (Fitts's law, especially on Windows)
+/// still reveals, widens, drags and wheel-scrolls the pages instead of falling into a dead gutter.
+pub fn edge_bars(s: &App, window: (f32, f32), body_y: f32, notes: bool) -> Vec<El> {
+    let mut out = Vec::new();
+    let Some(tab) = s.tab() else { return out };
+    if tab.doc.is_none() || tab.error.is_some() || tab.reading.shows() {
+        return out;
+    }
+    let [cw, ch] = s.canvas;
+    if cw <= 0.0 || ch <= 0.0 {
+        return out;
+    }
+    let inset = crate::chrome::INSET;
+    let cx = if s.sidebar { crate::chrome::SIDEBAR_W } else { inset };
+    let cy = (s.canvas_at[1] - body_y).max(0.0);
+    let right_w = (window.0 - (cx + cw)).max(inset);
+    let below = window.1 - (s.canvas_at[1] + ch);
+    let bot_h = if below <= inset + 2.0 { below.max(inset) } else { inset };
+
+    let right_sides: [Option<usize>; 2] = if crate::split::two(s) {
+        if s.split.as_ref().is_some_and(|sp| sp.stacked) { [Some(0), Some(1)] } else { [Some(1), None] }
+    } else if crate::split::shown(s) {
+        let side = s.split.as_ref().map(|sp| if sp.choosing() { 1 } else { sp.focus });
+        [side, None]
+    } else {
+        [None, None]
+    };
+    let has_right = !notes && (side_has_bar(s, right_sides[0], 1) || (right_sides[1].is_some() && side_has_bar(s, right_sides[1], 1)));
+    if has_right {
+        let strip_h = ch + bot_h;
+        out.push(
+            el().key("edge-bar-y")
+                .absolute(window.0 - right_w, cy)
+                .size(right_w, strip_h)
+                .cursor(Cursor::Default)
+                .pointer_buttons([PointerButton::Primary])
+                .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
+                    let Some((side, py)) = edge_target(s, 1, p.y) else {
+                        tx.live_only();
+                        return;
+                    };
+                    crate::split::route(s, side, |s| {
+                        let [vw, vh] = s.viewport;
+                        let mut mapped = p;
+                        (mapped.x, mapped.y) = (vw, py.clamp(0.0, vh));
+                        bar_hover(s, 2, &mapped, tx);
+                    });
+                })
+                .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
+                    crate::split::route(s, right_sides[0], |s| bar_region(s, 2, inside, tx));
+                    if right_sides[1].is_some() {
+                        crate::split::route(s, right_sides[1], |s| bar_region(s, 2, inside, tx));
+                    }
+                })
+                .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
+                    let side = if d.phase == Phase::Down {
+                        let Some((side, _)) = edge_target(s, 1, d.y) else { return };
+                        d.data = side.map_or(-1.0, |i| i as f32);
+                        if !(side == Some(0) && crate::split::choosing(s)) {
+                            crate::split::pressed(s, side);
+                        }
+                        side
+                    } else if d.data < 0.0 {
+                        None
+                    } else {
+                        Some(d.data as usize)
+                    };
+                    let py = edge_along_for(s, 1, side, d.y);
+                    crate::split::route(s, side, |s| {
+                        let [vw, vh] = s.viewport;
+                        let in_gutter = (0.0..=right_w).contains(&d.x) && (0.0..=strip_h).contains(&d.y);
+                        let mapped = Drag {
+                            x: if d.phase == Phase::Down || in_gutter { vw } else { vw + d.x },
+                            y: if d.phase == Phase::Down { py.clamp(0.0, vh) } else { py },
+                            ..*d
+                        };
+                        bar_drag(s, &mapped, tx);
+                    });
+                })
+                .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut rune::Tx| {
+                    let Some((side, _)) = edge_target(s, 1, e.y) else {
+                        tx.live_only();
+                        return false;
+                    };
+                    crate::split::alt(s, e.mods.alt);
+                    crate::split::route(s, side, |s| wheel(s, e, tx))
+                }),
+        );
+    }
+
+    let bottom_sides: [Option<usize>; 2] = if crate::split::two(s) {
+        if s.split.as_ref().is_some_and(|sp| !sp.stacked) { [Some(0), Some(1)] } else { [Some(1), None] }
+    } else if crate::split::shown(s) {
+        let side = s.split.as_ref().map(|sp| if sp.choosing() { 1 } else { sp.focus });
+        [side, None]
+    } else {
+        [None, None]
+    };
+    let has_bottom = side_has_bar(s, bottom_sides[0], 0) || (bottom_sides[1].is_some() && side_has_bar(s, bottom_sides[1], 0));
+    if has_bottom {
+        out.push(
+            el().key("edge-bar-x")
+                .absolute(cx, cy + ch)
+                .size(cw, bot_h)
+                .cursor(Cursor::Default)
+                .pointer_buttons([PointerButton::Primary])
+                .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
+                    let Some((side, px)) = edge_target(s, 0, p.x) else {
+                        tx.live_only();
+                        return;
+                    };
+                    crate::split::route(s, side, |s| {
+                        let [vw, vh] = s.viewport;
+                        let mut mapped = p;
+                        (mapped.x, mapped.y) = (px.clamp(0.0, vw), vh);
+                        bar_hover(s, 4, &mapped, tx);
+                    });
+                })
+                .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
+                    crate::split::route(s, bottom_sides[0], |s| bar_region(s, 4, inside, tx));
+                    if bottom_sides[1].is_some() {
+                        crate::split::route(s, bottom_sides[1], |s| bar_region(s, 4, inside, tx));
+                    }
+                })
+                .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
+                    let side = if d.phase == Phase::Down {
+                        let Some((side, _)) = edge_target(s, 0, d.x) else { return };
+                        d.data = side.map_or(-1.0, |i| i as f32);
+                        if !(side == Some(0) && crate::split::choosing(s)) {
+                            crate::split::pressed(s, side);
+                        }
+                        side
+                    } else if d.data < 0.0 {
+                        None
+                    } else {
+                        Some(d.data as usize)
+                    };
+                    let px = edge_along_for(s, 0, side, d.x);
+                    crate::split::route(s, side, |s| {
+                        let [vw, vh] = s.viewport;
+                        let in_gutter = (0.0..=cw).contains(&d.x) && (0.0..=bot_h).contains(&d.y);
+                        let mapped = Drag {
+                            x: if d.phase == Phase::Down { px.clamp(0.0, vw) } else { px },
+                            y: if d.phase == Phase::Down || in_gutter { vh } else { vh + d.y },
+                            ..*d
+                        };
+                        bar_drag(s, &mapped, tx);
+                    });
+                })
+                .on_wheel(move |s: &mut App, e: WheelEvent, tx: &mut rune::Tx| {
+                    let Some((side, _)) = edge_target(s, 0, e.x) else {
+                        tx.live_only();
+                        return false;
+                    };
+                    crate::split::alt(s, e.mods.alt);
+                    crate::split::route(s, side, |s| wheel(s, e, tx))
+                }),
+        );
+    }
+    out
 }
 /// The pages, with the find bar and the status pill floating over them; split, two panes
 /// (split.rs).
@@ -606,6 +870,8 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     // The only pane sizes the views; a split's panes have theirs from the canvas (split.rs).
     if side.is_none() {
         body = body.on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut rune::Tx| {
+            let moved = (r[0] - s.canvas_at[0]).abs() > 0.5 || (r[1] - s.canvas_at[1]).abs() > 0.5;
+            s.canvas_at = [r[0], r[1]];
             if (r[2] - s.viewport[0]).abs() > 0.5 || (r[3] - s.viewport[1]).abs() > 0.5 {
                 if s.viewport[0] == 0.0 {
                     crate::launch::mark("app.viewport");
@@ -614,10 +880,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                 s.viewport = [r[2], r[3]];
                 s.canvas = s.viewport;
                 s.relayout();
-            } else {
+            } else if !moved {
                 tx.live_only();
             }
-            s.canvas_at = [r[0], r[1]];
         });
     }
     body = body
@@ -629,10 +894,11 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
             // A press in the other pane focuses it, and still acts there.
+            let dismissed_chooser = d.phase == Phase::Down && side == Some(0) && crate::split::choosing(s);
             if d.phase == Phase::Down {
                 crate::split::pressed(s, side);
             }
-            if bar_drag(s, d, tx) {
+            if !dismissed_chooser && bar_drag(s, d, tx) {
                 return;
             }
             let button = tx.button();
@@ -642,6 +908,10 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_secondary_press_local(move |s: &mut App, p: rune::PointerEvent, tx: &mut rune::Tx| {
             crate::split::pressed(s, side);
+            if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
+                tx.live_only();
+                return;
+            }
             // On a stamp placed here: its own menu.
             if crate::edit::stamping::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
                 return;
@@ -654,17 +924,13 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             crate::split::route(s, side, |s| {
-                if !bar_hover(s, &p, tx) {
+                if !bar_hover(s, 1, &p, tx) {
                     crate::nav::hover(s, p, tx);
                 }
             })
         })
         .on_hover_change(move |s: &mut App, inside: bool, tx: &mut rune::Tx| {
-            if inside {
-                tx.live_only();
-            } else {
-                crate::split::route(s, side, |s| bar_leave(s, tx));
-            }
+            crate::split::route(s, side, |s| bar_region(s, 1, inside, tx));
         });
     let Some((tab, v)) = shown else {
         return body.child(crate::start::view(app, k, None));
@@ -836,5 +1102,114 @@ mod tests {
         step(&mut rt);
         assert!(!view(&rt.state).bar_near && view(&rt.state).bar_hover.is_none());
         assert_eq!(rt.cursor(), Cursor::Text);
+    }
+
+    /// On Windows (and at fractional DPI such as 150%), slamming the pointer to the window's
+    /// outer right or bottom edge lands in the 8 pt frame inset beside the viewport. Those edge
+    /// gutters must still reveal, widen, drag and wheel-scroll the bar without selecting page
+    /// text; tiny overflows (< 1 pt) must round-trip cleanly; both overflowing bars must never
+    /// overlap at the corner when hot; cancelling a drag (as Win32 WM_CAPTURECHANGED does) must
+    /// release the bar cleanly; and the thumbnails sidebar must carry its own kit scroll bar.
+    #[test]
+    fn edge_gutter_corner_clearance_cancel_and_sidebar_scroll_bar() {
+        use crate::tab::BarTrack;
+
+        // Tiny overflow (< 1 pt) and tiny travel (< 1 pt) round-trip cleanly to both ends.
+        let mut tiny = app([800.0, 600.0]);
+        tiny.tabs[0].view.layout.height = 600.4;
+        tiny.tabs[0].view.scroll[1] = 0.4;
+        let t = tiny.tabs[0].view.bar_track(1, [800.0, 600.0]).expect("0.4 pt overflow still has a track");
+        assert!((t.at - (t.len - t.thumb)).abs() < 1e-4, "thumb reaches track end at max: {t:?}");
+        assert!((t.scroll_at(t.start + t.at) - 0.4).abs() < 1e-4, "scroll_at round-trips small max");
+        let small_travel = BarTrack { start: 2.0, len: 100.0, at: 0.4, thumb: 99.6, max: 50.0 };
+        assert!((small_travel.scroll_at(2.4) - 50.0).abs() < 1e-3, "small travel reaches full max");
+
+        // Full window view at 1.5x fractional DPI (Windows 150% scaling).
+        let win = (920.0_f32, 606.0_f32);
+        let mut state = app([win.0 - 16.0, win.1 - crate::chrome::TITLEBAR_H - 16.0 - crate::chrome::TOOLBAR_H]);
+        state.scale = 1.5;
+        let mut rt = rune::Runtime::new(state, crate::view, win, rune::Env::new(false, 1.5));
+        let step = |rt: &mut rune::Runtime<App>| rt.frame(1.0 / 60.0);
+        rt.frame(0.0);
+        step(&mut rt);
+        step(&mut rt);
+
+        // Slam pointer to the extreme right edge of the window (inside the 8 pt outer frame inset).
+        let edge_x = win.0 - 0.5;
+        let mid_y = win.1 * 0.5;
+        rt.pointer_move(edge_x, mid_y);
+        step(&mut rt);
+        assert!(view(&rt.state).bar_near, "right window edge reveals the overlay bar");
+        assert_eq!(view(&rt.state).bar_hover, Some(1), "right window edge widens the vertical thumb");
+        assert_eq!(rt.cursor(), Cursor::Default);
+
+        // Press and drag at the extreme right window edge all the way past the window bottom -> last page.
+        rt.pointer_down(edge_x, mid_y);
+        step(&mut rt);
+        rt.pointer_move(edge_x, win.1 + 300.0);
+        step(&mut rt);
+        let max_y = view(&rt.state).bar_track(1, rt.state.viewport).unwrap().max;
+        assert!((view(&rt.state).scroll[1] - max_y).abs() < 1.0, "right edge drag reaches end");
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 19);
+        assert!(view(&rt.state).selection.is_none(), "edge drag never starts a text selection");
+
+        // Cancel drag mid-flight (simulating Win32 WM_CAPTURECHANGED): scroll stays, bar releases cleanly.
+        rt.pointer_move(edge_x, mid_y);
+        step(&mut rt);
+        let before_cancel = view(&rt.state).scroll[1];
+        rt.cancel_pointer();
+        step(&mut rt);
+        assert_eq!(view(&rt.state).bar_press, None, "cancel releases bar_press");
+        assert_eq!(view(&rt.state).bar_hover, None, "cancel clears bar_hover");
+        assert!((view(&rt.state).scroll[1] - before_cancel).abs() < 1.0, "cancel does not jump scroll");
+
+        // Wheel over the extreme right window edge scrolls the pages.
+        rt.pointer_move(edge_x, mid_y);
+        step(&mut rt);
+        let before_wheel = view(&rt.state).scroll[1];
+        rt.wheel_event(WheelEvent::new(0.0, -100.0).at(edge_x, mid_y));
+        step(&mut rt);
+        assert!(view(&rt.state).scroll[1] > before_wheel, "wheel in right gutter scrolls down");
+
+        // Zoom in so both axes overflow: hot vertical & horizontal thumbs stay clear of the corner,
+        // and dragging from the extreme bottom window edge scrolls horizontally.
+        rt.update(|s, _| s.set_zoom(2.5, None));
+        step(&mut rt);
+        step(&mut rt);
+        let vp = rt.state.viewport;
+        let vt = view(&rt.state).bar_track(1, vp).expect("vertical track");
+        let ht = view(&rt.state).bar_track(0, vp).expect("horizontal track");
+        assert!(vt.start + vt.len <= vp[1] - BAR_W_HOT - 2.0, "vertical track clears hot horizontal thumb");
+        assert!(ht.start + ht.len <= vp[0] - BAR_W_HOT - 2.0, "horizontal track clears hot vertical thumb");
+        let bot_y = win.1 - 0.5;
+        rt.pointer_move(win.0 * 0.5, bot_y);
+        step(&mut rt);
+        assert_eq!(
+            view(&rt.state).bar_hover,
+            Some(0),
+            "bottom window edge hovers horizontal bar: win={win:?} canvas_at={:?} canvas={:?} vp={:?} body={:?} edge_y={:?} edge_x={:?}",
+            rt.state.canvas_at,
+            rt.state.canvas,
+            rt.state.viewport,
+            rt.presented("body"),
+            rt.presented("edge-bar-y"),
+            rt.presented("edge-bar-x"),
+        );
+        rt.pointer_down(win.0 * 0.5, bot_y);
+        step(&mut rt);
+        rt.pointer_move(win.0 + 200.0, bot_y);
+        step(&mut rt);
+        assert!((view(&rt.state).scroll[0] - ht.max).abs() < 1.0, "bottom edge drag reaches right end");
+        rt.pointer_up(win.0 + 200.0, bot_y);
+        step(&mut rt);
+        assert_eq!(view(&rt.state).bar_press, None);
+
+        // Thumbnails sidebar carries a rune-kit scroll bar (visible under Always mode).
+        rt.set_system_scroll_bars(rune::ScrollBars::Always);
+        rt.update(|s, _| s.sidebar = true);
+        step(&mut rt);
+        step(&mut rt);
+        assert!(rt.presented("thumbs").is_some(), "thumbnails viewport mounts");
+        assert!(rt.presented("scroll-bar").is_some(), "thumbnails sidebar has a kit scroll bar");
     }
 }

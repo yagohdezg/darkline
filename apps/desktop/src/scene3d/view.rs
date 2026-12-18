@@ -15,7 +15,7 @@ use reader_core::pdf3d::Model3DInfo;
 use reader_i18n::t;
 use reader_render_3d::reader_3d::{GoTo3DViewTarget, LightingScheme, RenderMode, Viewer3D};
 use rune::{Color, Cursor, Drag, El, Icon, MagnifyEvent, Phase, PointerButton, Tx, WheelEvent, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, Progress, SegmentedControl, Slider};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, Progress, ScrollBar, SegmentedControl, Slider};
 use rune_theme_opencode::icons as ic;
 
 /// The open viewport's key, in its place or filling the window: focus in it is what the 3D keys
@@ -445,7 +445,7 @@ fn views(vp: &Viewport3D, viewer: &Viewer3D, k: &Kit) -> El {
             super::set_view(s, GoTo3DViewTarget::Index(i));
         })
     }));
-    col().max_h(360.0).scroll(rune::ScrollSpec::default()).child(list(rows))
+    col().max_h(360.0).scroll(rune::ScrollSpec::default()).child(list(rows)).scroll_bar(k)
 }
 
 /// The render modes people pick from, grouped: surfaces, then lines and points.
@@ -570,7 +570,7 @@ fn parts(viewer: &Viewer3D, k: &Kit) -> El {
     col()
         .w(280.0)
         .gap(6.0)
-        .child(col().max_h(320.0).scroll(rune::ScrollSpec::default()).child(col().w_full().gap(1.0).role("group").children(rows)))
+        .child(col().max_h(320.0).scroll(rune::ScrollSpec::default()).child(col().w_full().gap(1.0).role("group").children(rows)).scroll_bar(k))
         .child(row().w_full().justify_end().child(all.build(k).key("scene3d-show-all")))
 }
 

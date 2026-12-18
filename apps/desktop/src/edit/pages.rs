@@ -12,7 +12,7 @@ use crate::edit::page_commands::{self, Scope};
 use crate::tiles::Shown;
 use reader_core::{Document, Size, TileJob, TileKey};
 use rune::{Color, Drag, El, GrowthSpec, Phase, Pixels, PointerPress, ScrollSpec, Tx, col, el, text};
-use rune_kit::{Kit, Menu, Placement};
+use rune_kit::{Kit, Menu, Placement, ScrollBar};
 
 /// A thumbnail row's height, and the box a thumbnail fits in: room for a gap's edge (`EDGE`)
 /// above and below the tallest page and its number.
@@ -485,7 +485,8 @@ pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
         .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut Tx| dropped(s, files, usize::MAX, usize::MAX))
         .on_drop_hover(move |s: &mut App, over: bool, _tx: &mut Tx| hover(s, usize::MAX, over.then_some(n)))
         .accepts_files(takes)
-        .child(rows);
+        .child(rows)
+        .scroll_bar(k);
     let panel = col().key("pages").w_full().grow(1.0).min_h(0.0);
     // The last edit that failed (a picture that can't be added), atop the panel until the next
     // works or it's closed (DESIGN.md: errors).

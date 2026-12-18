@@ -14,7 +14,7 @@ use reader_i18n::t;
 use reader_ops::edit::annots;
 use reader_ops::edit::Op;
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 use std::sync::{Arc, Mutex};
 
@@ -880,5 +880,5 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
         }
         list = list.child(row_el(s, n, picked == Some((n.page, n.annot.index)), k));
     }
-    Some(side.child(list))
+    Some(side.child(list.scroll_bar(k)))
 }

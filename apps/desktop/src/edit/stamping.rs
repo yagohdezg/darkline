@@ -18,7 +18,7 @@ use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use reader_core::Point;
 use rune::{Cursor, Drag, El, FileDialogOptions, Icon, Key, KeyEvent, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Popover, SegmentedControl, Slider, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Popover, ScrollBar, SegmentedControl, Slider, TextArea, TextInput};
 use rune_theme_opencode::icons as ic;
 use rune::time::Instant;
 use std::time::Duration;
@@ -680,7 +680,7 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if cells.len() > standard {
         list = list.child(heading(t::stamps_mine())).child(grid(cells, standard..cells.len(), k));
     }
-    let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list);
+    let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list).scroll_bar(k);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
     let _ = popover(s, k).padding(10.0).child(col().gap(8.0).child(list).child(new)).build(k, layer);
 }

@@ -373,7 +373,11 @@ impl BarTrack {
     /// The scroll that puts the thumb's top at `top` along the track, ends included: the pages
     /// follow the thumb 1:1 in proportion.
     pub fn scroll_at(&self, top: f32) -> f32 {
-        ((top - self.start) / (self.len - self.thumb).max(1.0)).clamp(0.0, 1.0) * self.max
+        let travel = self.len - self.thumb;
+        if travel <= 0.0 {
+            return 0.0;
+        }
+        ((top - self.start) / travel).clamp(0.0, 1.0) * self.max
     }
 }
 
@@ -443,6 +447,8 @@ pub struct View {
     pub bar_near: bool,
     pub bar_hover: Option<usize>,
     pub bar_press: Option<(usize, f32)>,
+    /// Bitmask of scroll-bar pointer regions currently hovered: 1 pane, 2 right gutter, 4 bottom gutter.
+    pub bar_in: u8,
     pub selection: Option<Selection>,
     pub restore: Option<Restore>,
     pub vis: VisKey,
@@ -582,6 +588,7 @@ impl View {
             bar_near: false,
             bar_hover: None,
             bar_press: None,
+            bar_in: 0,
             selection: None,
             restore: None,
             vis: VisKey::default(),
@@ -835,16 +842,19 @@ impl View {
 
     /// Where the scroll bar on axis `a` (0 across, 1 down) runs for the current scroll: its
     /// thumb as long as the view is of the content, at least 24 pt, on a track inset 2 pt from
-    /// the edges and clear of the corner; none on an axis the content fits.
+    /// the edges and clear of the perpendicular bar's hot corner when both axes overflow; none
+    /// on an axis the content fits.
     pub fn bar_track(&self, a: usize, viewport: [f32; 2]) -> Option<BarTrack> {
-        let content = if a == 0 { self.layout.width } else { self.layout.height };
-        let (view, len) = (viewport[a], viewport[a] - 2.0 * BAR_INSET - BAR_W);
+        let (content, other) = if a == 0 { (self.layout.width, self.layout.height) } else { (self.layout.height, self.layout.width) };
+        let corner = if other > viewport[1 - a] { BAR_W_HOT + BAR_INSET } else { 0.0 };
+        let (view, len) = (viewport[a], viewport[a] - 2.0 * BAR_INSET - corner);
         if self.layout.is_empty() || content <= view || len <= 0.0 {
             return None;
         }
         let thumb = (view / content * len).clamp(24.0_f32.min(len), len);
         let max = content - view;
-        Some(BarTrack { start: BAR_INSET, len, at: self.scroll[a] / max.max(1.0) * (len - thumb), thumb, max })
+        let at = (self.scroll[a] / max).clamp(0.0, 1.0) * (len - thumb);
+        Some(BarTrack { start: BAR_INSET, len, at, thumb, max })
     }
 
     /// The thumbs for the current scroll (`bar_track`), wider while the pointer is on their
@@ -862,6 +872,11 @@ impl View {
     /// unless the pointer is near its edge or holds it: then it stays until that ends.
     pub fn show_bars(&self) {
         if !rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay()) {
+            // Keep `bars_shown` primed while hovered or held so toggling the system setting
+            // from "always" to overlay mid-interaction never hides an active bar.
+            if self.bar_near || self.bar_press.is_some() {
+                self.bars_shown.set(1.0);
+            }
             return;
         }
         if self.bar_near || self.bar_press.is_some() {
@@ -869,6 +884,20 @@ impl View {
         } else {
             self.bars_shown.pulse(1.0, 0.0, BARS_HOLD);
         }
+    }
+
+    /// Drop any held or hovered scroll-bar state so a tab switch, focus loss or cancelled drag
+    /// never leaves a bar stuck wide or capturing presses.
+    pub fn clear_bar(&mut self, viewport: [f32; 2]) {
+        self.bar_in = 0;
+        if !self.bar_near && self.bar_hover.is_none() && self.bar_press.is_none() {
+            return;
+        }
+        self.bar_near = false;
+        self.bar_hover = None;
+        self.bar_press = None;
+        self.place_bars(viewport);
+        self.show_bars();
     }
 
     /// Re-lay out at `zoom`, keeping the content point under `anchor` (view points) still.

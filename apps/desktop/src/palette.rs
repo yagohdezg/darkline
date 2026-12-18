@@ -8,7 +8,7 @@ use crate::app::App;
 use crate::commands::{self, Command};
 use reader_i18n::t;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text, text_input};
-use rune_kit::Kit;
+use rune_kit::{Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 
 #[derive(Default)]
@@ -158,7 +158,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
     let body = if list.is_empty() {
         col().child(text(t::no_commands()).font(k.ty.ui).color(c.text_faint).py(20.0).w_full().align(rune::Align::Center))
     } else {
-        col().key("palette-list").role("listbox").w_full().max_h(list_h).px(6.0).pt(4.0).pb(6.0).scroll(rune::ScrollSpec::default()).children(rows)
+        col().key("palette-list").role("listbox").w_full().max_h(list_h).px(6.0).pt(4.0).pb(6.0).scroll(rune::ScrollSpec::default()).children(rows).scroll_bar(k)
     };
     let card = col()
         .key("palette")

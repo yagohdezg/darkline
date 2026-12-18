@@ -1098,8 +1098,12 @@ impl App {
             }
             let was = crate::split::shown(self);
             // The tab going behind: its inline videos pause; a sound keeps playing.
-            if let Some(doc) = self.tabs.get(self.active).and_then(|t| t.doc.as_ref()).map(|d| d.id()) {
-                crate::media::hidden(&mut self.media, doc);
+            let vp = self.viewport;
+            if let Some(t) = self.tabs.get_mut(self.active) {
+                t.view.clear_bar(vp);
+                if let Some(doc) = t.doc.as_ref().map(|d| d.id()) {
+                    crate::media::hidden(&mut self.media, doc);
+                }
             }
             self.active = i;
             // The pointer is over no widget of the tab now showing: whatever the old one had
@@ -1323,6 +1327,19 @@ impl App {
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.wheel(e, [dx, dy], viewport, scale);
         self.panned()
+    }
+
+    /// Drop held/hovered scroll-bar state across visible views (for example on window blur).
+    pub fn clear_bars(&mut self) {
+        let vp = self.viewport;
+        for t in &mut self.tabs {
+            let tvp = if t.view.viewport[0] > 0.0 { t.view.viewport } else { vp };
+            t.view.clear_bar(tvp);
+            if let Some(v) = &mut t.second {
+                let svp = if v.viewport[0] > 0.0 { v.viewport } else { vp };
+                v.clear_bar(svp);
+            }
+        }
     }
 
     /// After a scroll: the overlay scroll bars show, and the view follows the pages in view.

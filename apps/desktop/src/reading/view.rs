@@ -194,7 +194,8 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
             // Lines at an edge with more beyond it fade rather than cut (DESIGN.md: controls).
             .scroll_edge_fade(16.0)
             .scroll_anchor()
-            .child(row().w_full().justify_center().child(col().w(colw).max_w(colw).shrink().min_w(0.0).px(18.0).pb(room).child(list))),
+            .child(row().w_full().justify_center().child(col().w(colw).max_w(colw).shrink().min_w(0.0).px(18.0).pb(room).child(list)))
+            .scroll_bar(k),
     )
 }
 

@@ -197,12 +197,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     let root = root
         .on_key_up(keymap::key_up)
+        .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
+            if focused {
+                tx.live_only();
+            } else {
+                s.clear_bars();
+            }
+        })
         .on_any_press(|s: &mut App, _, _, _| s.keyed = false)
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
         .instant_entrances()
         .on_button(nav::on_button)
         .child(chrome::tab_bar(s, k, insets, strip_w))
-        .child(chrome::body(s, k, dark, cx.window_size(), viewer::viewer(s, k, dark)));
+        .child(chrome::body(s, k, dark, cx.window_size(), cx.layout_with("body", |r| r[1]).unwrap_or(chrome::TITLEBAR_H), viewer::viewer(s, k, dark)));
     let root = files::drop_target(root);
     // Linux has no native pop-up menus: Rune hands them over and rune-kit draws them.
     let mut layer = Vec::new();
