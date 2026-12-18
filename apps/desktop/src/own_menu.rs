@@ -135,6 +135,36 @@ pub struct Open {
     pick: Pick,
 }
 
+impl Open {
+    /// Top-level item ids in the currently open menu, in display order.
+    pub fn item_ids(&self) -> Vec<&str> {
+        self.rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item(it) => Some(it.id.as_str()),
+                Row::Separator => None,
+            })
+            .collect()
+    }
+
+    /// Whether the currently open menu contains a top-level item with `id`.
+    pub fn has_item(&self, id: &str) -> bool {
+        self.rows.iter().any(|r| matches!(r, Row::Item(it) if it.id == id))
+    }
+
+    /// Invoke the menu's pick callback for `id` and close the menu (for tests and headless driving).
+    pub fn select(s: &mut App, id: &str, tx: &mut Tx) -> bool {
+        let Some(o) = s.own_menu.as_ref() else { return false };
+        if !o.has_item(id) {
+            return false;
+        }
+        let pick = o.pick.clone();
+        s.own_menu = None;
+        pick(s, id, tx);
+        true
+    }
+}
+
 /// Opens `rows` at `at`, `pick` running with the picked item's id (the menu closed first).
 pub fn open(s: &mut App, label: impl Into<String>, rows: Vec<Row>, at: impl Into<At>, pick: impl Fn(&mut App, &str, &mut Tx) + 'static) {
     if rows.is_empty() {

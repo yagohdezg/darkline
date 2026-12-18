@@ -703,14 +703,21 @@ pub fn selection_menu(s: &mut App, _tx: &mut Tx) {
     }
 }
 
-/// `edit_at`: the page and page point pressed, where Edit text opens what's there.
+/// `edit_at`: the page and page point pressed, where Edit text opens what's there and where
+/// embedded page images are hit-tested for Copy image / Save image….
 fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, [f64; 2])>) {
     use crate::own_menu::{Item, Rows};
-    let Some(tab) = s.tab() else { return };
-    if tab.doc.is_none() {
+    if !s.tab().is_some_and(|tab| tab.doc.is_some()) {
         return;
     }
     let selected = crate::export::has_selection(s);
+    // Hit-test embedded page images when right-clicking without an active text selection.
+    let image_hit = if !selected {
+        edit_at.and_then(|(page, pt)| crate::reading::images::hit_at(s, page, [pt[0] as f32, pt[1] as f32]))
+    } else {
+        None
+    };
+    let Some(tab) = s.tab() else { return };
     // A link to a page under the pointer: it can open in the other pane.
     let link = match (&at, &tab.view.nav.over_link) {
         (crate::own_menu::At::Point(..), Some(reader_core::LinkTarget::Page { page, top })) => Some((*page, *top)),
@@ -742,6 +749,12 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
             }
         }
     } else {
+        if image_hit.is_some() {
+            rows = rows
+                .group()
+                .item(Item::new("copy-image", t::image_copy()).icon(&ic::COPY))
+                .item(Item::new("save-image", t::image_save()).icon(&ic::DOWNLOAD));
+        }
         // Changing the page's own text, from where people look for it: on the text itself.
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
         rows = rows
@@ -757,6 +770,16 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         "split" => {
             if let Some((page, top)) = link {
                 crate::split::open_link(s, page, top);
+            }
+        }
+        "copy-image" => {
+            if let Some(hit) = &image_hit {
+                crate::reading::images::copy_page_image(s, hit, tx);
+            }
+        }
+        "save-image" => {
+            if let Some(hit) = &image_hit {
+                crate::reading::images::save_page_image(s, hit, tx);
             }
         }
         "width" => s.fit(Fit::Width),

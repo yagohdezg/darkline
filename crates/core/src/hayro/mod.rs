@@ -517,6 +517,10 @@ impl Backend for HayroBackend {
         Some(self.pdf.clone())
     }
 
+    fn engine_ocg_visibility(&self) -> Option<Arc<hayro_interpret::OcgVisibility>> {
+        Some(self.current_visibility())
+    }
+
     fn with_overlay(&self, o: crate::backend::Overlay) -> Option<Result<Box<dyn Backend>>> {
         use hayro_interpret::hayro_syntax::object::ObjectIdentifier;
         let objects = o.objects.into_iter().map(|(n, g, at)| (ObjectIdentifier::new(n, g as i32), at)).collect();

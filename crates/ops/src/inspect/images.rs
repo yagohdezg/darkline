@@ -24,7 +24,7 @@ pub enum ExtractMode {
     Decoded,
 }
 
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct ImageInfo {
     /// Object id (`"12 0"`), or `inline-p<page>-<n>` for an inline image.
     pub id: String,
@@ -49,7 +49,7 @@ pub struct ImageInfo {
     pub inline: bool,
 }
 
-#[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, schemars::JsonSchema)]
 pub struct ImagePlacement {
     pub page: usize,
     /// The image drawn (`ImageInfo::id`).
@@ -79,20 +79,99 @@ pub struct PageImages {
     pub pixels: Vec<(String, PixelData)>,
 }
 
+/// An image drawn on a page, with its visible clipped bounds and orientation for point hit-testing
+/// and copy/save actions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageImageHit {
+    /// 0-based page index.
+    pub page: usize,
+    /// 1-based ordinal on the page in drawing order, used for suggested save filenames.
+    pub ordinal: usize,
+    pub info: ImageInfo,
+    pub placement: ImagePlacement,
+    /// Visible bounding box `[x0, y0, x1, y1]` in page space (intersected with active clips and
+    /// page bounds).
+    pub visible_bbox: [f32; 4],
+    /// Whether active clip paths or the page crop box hide more than 5% of the placement's box.
+    pub clipped: bool,
+    /// Whether the image is drawn upright and axis-aligned (unrotated, unskewed, unflipped).
+    pub upright: bool,
+}
+
+impl PageImageHit {
+    /// Whether page-space point `point` lies inside the visible part of this image placement.
+    pub fn contains(&self, point: [f32; 2]) -> bool {
+        let [px, py] = point;
+        let [vx0, vy0, vx1, vy1] = self.visible_bbox;
+        if !(px >= vx0 && px <= vx1 && py >= vy0 && py <= vy1) {
+            return false;
+        }
+        point_in_quad(point, self.placement.quad)
+    }
+}
+
+/// The topmost image placement in `hits` (last in drawing order) containing page-space `point`.
+pub fn hit_in(hits: &[PageImageHit], point: [f32; 2]) -> Option<&PageImageHit> {
+    hits.iter().rev().find(|h| h.contains(point))
+}
+
+fn point_in_quad(point: [f32; 2], quad: [[f32; 2]; 4]) -> bool {
+    let [px, py] = point;
+    let [p0, p1, _p2, p3] = quad;
+    let ux = (p1[0] - p0[0]) as f64;
+    let uy = (p1[1] - p0[1]) as f64;
+    let vx = (p3[0] - p0[0]) as f64;
+    let vy = (p3[1] - p0[1]) as f64;
+    let det = ux * vy - uy * vx;
+    if det.abs() <= 1e-6 {
+        return false;
+    }
+    let dx = (px - p0[0]) as f64;
+    let dy = (py - p0[1]) as f64;
+    let s = (dx * vy - dy * vx) / det;
+    let t = (ux * dy - uy * dx) / det;
+    const EPS: f64 = 1e-3;
+    (-EPS..=1.0 + EPS).contains(&s) && (-EPS..=1.0 + EPS).contains(&t)
+}
+
+fn is_upright(corners: &[Point; 4]) -> bool {
+    let ux = corners[1].x - corners[0].x;
+    let uy = corners[1].y - corners[0].y;
+    let vx = corners[3].x - corners[0].x;
+    let vy = corners[3].y - corners[0].y;
+    ux > 0.0 && vy > 0.0 && uy.abs() <= 1e-3 * ux && vx.abs() <= 1e-3 * vy
+}
+
+fn quad_area(corners: &[Point; 4]) -> f64 {
+    let ux = (corners[1].x - corners[0].x) as f64;
+    let uy = (corners[1].y - corners[0].y) as f64;
+    let vx = (corners[3].x - corners[0].x) as f64;
+    let vy = (corners[3].y - corners[0].y) as f64;
+    (ux * vy - uy * vx).abs()
+}
+
 struct Stop;
 
 const MAX_CALLS: u64 = 2_000_000;
 
 struct Collect<'s> {
     page: usize,
+    page_rect: KRect,
+    clips: Vec<KRect>,
     calls: u64,
     inline: usize,
     seen: HashSet<String>,
     out: PageImages,
+    collect_hits: bool,
+    hits: Vec<PageImageHit>,
     extract: Option<ExtractMode>,
     already: &'s Mutex<HashSet<String>>,
-    /// Extract only this image's pixels (`figure_image_within`): the others are listed, not decoded.
+    /// Extract only this image's pixels (`figure_image_within`, `extract_image`): the others are
+    /// listed, not decoded.
     only: Option<String>,
+    /// Skip pixel decoding for decoded images above this pixel count (standalone JPEG/JP2 are
+    /// never decoded so they ignore this cap).
+    max_pixels: Option<u64>,
 }
 
 /// The kind of standalone file an image's stored bytes are (its filters alone: JPEG, JPEG 2000),
@@ -208,7 +287,19 @@ impl<'a> Device<'a> for Collect<'_> {
     fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {
         self.charge();
     }
-    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        if self.collect_hits {
+            let b = kurbo::Shape::bounding_box(&clip.path);
+            let inside = self.clips.last().map_or(b, |c| c.intersect(b));
+            self.clips.push(inside);
+        }
+    }
+    fn push_clip_rect(&mut self, rect: &KRect) {
+        if self.collect_hits {
+            let inside = self.clips.last().map_or(*rect, |c| c.intersect(*rect));
+            self.clips.push(inside);
+        }
+    }
     fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
     fn draw_glyph_run(&mut self, _: &GlyphRun<'_, 'a>, _: DrawProps<'a>, _: &DrawMode) {
         self.charge();
@@ -236,17 +327,47 @@ impl<'a> Device<'a> for Collect<'_> {
         }
         let dist = |a: Point, b: Point| (((a.x - b.x).powi(2) + (a.y - b.y).powi(2)) as f64).sqrt();
         let dpi = |px: u32, len: f64| if len > 0.0 { r2(px as f64 * 72.0 / len) } else { 0.0 };
-        self.out.placements.push(ImagePlacement {
+        let placement = ImagePlacement {
             page: self.page + 1,
             image: id.clone(),
             bbox: crate::util::rect4(bbox),
             quad: corners.map(|p| [r2(p.x as f64), r2(p.y as f64)]),
             dpi: [dpi(w, dist(corners[0], corners[1])), dpi(h, dist(corners[0], corners[3]))],
-        });
-        if !self.seen.insert(id.clone()) {
-            return;
+        };
+        self.out.placements.push(placement.clone());
+        let first = self.seen.insert(id.clone());
+        let info = if first {
+            Some(info_of(&id, &stream, w, h, stencil, inline))
+        } else {
+            None
+        };
+        if self.collect_hits && quad_area(&corners) > 1e-4 {
+            let unclipped = KRect::new(bbox.x0 as f64, bbox.y0 as f64, bbox.x1 as f64, bbox.y1 as f64);
+            let visible = self.clips.last().map_or(unclipped, |c| unclipped.intersect(*c)).intersect(self.page_rect);
+            let vw = visible.width().max(0.0);
+            let vh = visible.height().max(0.0);
+            if vw > 0.0 && vh > 0.0 {
+                let unclipped_area = unclipped.width().max(0.0) * unclipped.height().max(0.0);
+                let clipped = unclipped_area > 0.0 && (vw * vh) < 0.95 * unclipped_area;
+                let hit_info = info
+                    .clone()
+                    .or_else(|| self.out.images.iter().find(|i| i.id == id).cloned())
+                    .unwrap_or_else(|| info_of(&id, &stream, w, h, stencil, inline));
+                let ordinal = self.hits.len() + 1;
+                self.hits.push(PageImageHit {
+                    page: self.page,
+                    ordinal,
+                    info: hit_info,
+                    placement,
+                    visible_bbox: [visible.x0 as f32, visible.y0 as f32, visible.x1 as f32, visible.y1 as f32],
+                    clipped,
+                    upright: is_upright(&corners),
+                });
+            }
         }
-        let info = info_of(&id, &stream, w, h, stencil, inline);
+        let Some(info) = info else {
+            return;
+        };
         let Some(mode) = self.extract.filter(|_| self.only.as_ref().is_none_or(|o| *o == id)) else {
             self.out.images.push(info);
             return;
@@ -262,7 +383,8 @@ impl<'a> Device<'a> for Collect<'_> {
         {
             px = Some(PixelData::Encoded { bytes: stream.raw_data().into_owned(), ext });
         }
-        if px.is_none() {
+        let over_cap = self.max_pixels.is_some_and(|max| u64::from(info.width.max(w)) * u64::from(info.height.max(h)) > max);
+        if px.is_none() && !over_cap {
             match &image {
                 Image::Raster(r) => r.with_rgba(|img, alpha| px = Some(raw_pixels(img, alpha)), None),
                 Image::Stencil(s) => s.with_stencil(
@@ -280,7 +402,11 @@ impl<'a> Device<'a> for Collect<'_> {
             self.out.pixels.push((id, px));
         }
     }
-    fn pop_clip(&mut self) {}
+    fn pop_clip(&mut self) {
+        if self.collect_hits {
+            self.clips.pop();
+        }
+    }
     fn pop_transparency_group(&mut self) {}
 }
 
@@ -315,8 +441,32 @@ impl Inspector {
         {
             return Ok(None);
         }
-        let mut got = self.images_of(page, Some(ExtractMode::Original), &none, Some(id.clone()))?;
+        let mut got = self.images_of(page, Some(ExtractMode::Original), &none, Some(id.clone()), max_pixels)?;
         let px = got.pixels.iter().position(|(i, _)| *i == id).map(|k| got.pixels.swap_remove(k).1);
+        Ok(info.zip(px))
+    }
+
+    /// All visible image placements on `page` (0-based) in drawing order, without decoding pixels,
+    /// for hit-testing pointer coordinates against page images.
+    pub fn page_image_hits(&self, page: usize) -> Result<Vec<PageImageHit>> {
+        let none = Mutex::new(HashSet::new());
+        Ok(self.collect_page(page, None, &none, None, None, true)?.1)
+    }
+
+    /// The topmost visible image drawn at page-space `point` on `page` (0-based), without
+    /// decoding pixels.
+    pub fn image_at(&self, page: usize, point: [f32; 2]) -> Result<Option<PageImageHit>> {
+        let hits = self.page_image_hits(page)?;
+        Ok(hit_in(&hits, point).cloned())
+    }
+
+    /// Extract the pixels of one image (`image_id`, from `PageImageHit::info.id`) on `page`
+    /// (0-based) in `mode`, skipping pixel decoding when `max_pixels` is exceeded.
+    pub fn extract_image(&self, page: usize, image_id: &str, mode: ExtractMode, max_pixels: Option<u64>) -> Result<Option<(ImageInfo, PixelData)>> {
+        let none = Mutex::new(HashSet::new());
+        let mut got = self.images_of(page, Some(mode), &none, Some(image_id.to_string()), max_pixels)?;
+        let info = got.images.into_iter().find(|i| i.id == image_id);
+        let px = got.pixels.iter().position(|(i, _)| i == image_id).map(|k| got.pixels.swap_remove(k).1);
         Ok(info.zip(px))
     }
 
@@ -324,31 +474,53 @@ impl Inspector {
     /// their pixels, except for ids already in `already` (shared across pages so an image
     /// repeated on every page is decoded once; ids decoded here are added).
     pub fn page_images(&self, page: usize, extract: Option<ExtractMode>, already: &Mutex<HashSet<String>>) -> Result<PageImages> {
-        self.images_of(page, extract, already, None)
+        self.images_of(page, extract, already, None, None)
     }
 
     /// [`Self::page_images`], extracting only image `only`'s pixels when it's given.
-    fn images_of(&self, page: usize, extract: Option<ExtractMode>, already: &Mutex<HashSet<String>>, only: Option<String>) -> Result<PageImages> {
+    fn images_of(&self, page: usize, extract: Option<ExtractMode>, already: &Mutex<HashSet<String>>, only: Option<String>, max_pixels: Option<u64>) -> Result<PageImages> {
+        Ok(self.collect_page(page, extract, already, only, max_pixels, false)?.0)
+    }
+
+    fn collect_page(
+        &self,
+        page: usize,
+        extract: Option<ExtractMode>,
+        already: &Mutex<HashSet<String>>,
+        only: Option<String>,
+        max_pixels: Option<u64>,
+        collect_hits: bool,
+    ) -> Result<(PageImages, Vec<PageImageHit>)> {
         let p = self.page(page)?;
         let (w, h) = p.render_dimensions();
+        let page_rect = KRect::new(0.0, 0.0, w as f64, h as f64);
         let cache = InterpreterCache::new();
-        let mut ctx = Context::new(page_transform(p), KRect::new(0.0, 0.0, w as f64, h as f64), &cache, p.xref(), InterpreterSettings::default());
+        let mut settings = InterpreterSettings::default();
+        if let Some(vis) = &self.ocg_visibility {
+            settings.ocg_visibility = Some(vis.clone());
+        }
+        let mut ctx = Context::new(page_transform(p), page_rect, &cache, p.xref(), settings);
         let mut dev = Collect {
             page,
+            page_rect,
+            clips: Vec::new(),
             calls: 0,
             inline: 0,
             seen: HashSet::new(),
             out: PageImages { placements: vec![], images: vec![], pixels: vec![] },
+            collect_hits,
+            hits: Vec::new(),
             extract,
             already,
             only,
+            max_pixels,
         };
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(p, &mut ctx, &mut dev))) {
             Ok(()) => {}
             Err(e) if e.is::<Stop>() => {}
             Err(_) => return Err(Error::new(ErrorKind::Render, format!("interpreting page {} failed", page + 1))),
         }
-        Ok(dev.out)
+        Ok((dev.out, dev.hits))
     }
 
     /// Distinct image objects in the resources of `pages`, without interpreting content (fast;

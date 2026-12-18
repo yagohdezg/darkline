@@ -11,6 +11,7 @@ mod journal;
 mod limits;
 mod links_ocg;
 mod media;
+mod page_images_hit;
 mod print;
 mod redact;
 mod redact_leaks;

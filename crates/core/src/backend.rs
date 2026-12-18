@@ -364,6 +364,10 @@ pub trait Backend: Send + Sync {
     fn engine_pdf(&self) -> Option<std::sync::Arc<hayro_interpret::hayro_syntax::Pdf>> {
         None
     }
+    /// The engine's current optional-content visibility (see [`crate::Document::engine_ocg_visibility`]).
+    fn engine_ocg_visibility(&self) -> Option<std::sync::Arc<hayro_interpret::OcgVisibility>> {
+        None
+    }
     /// The page's display list at `scale`, for a rasteriser outside the core
     /// (`crate::display`). `None` when the engine has none or the page can't be recorded.
     fn display_list(&self, _page: usize, _scale: f32, _opts: crate::display::ListOptions) -> Option<crate::display::PageList> {

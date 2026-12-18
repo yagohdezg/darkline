@@ -19,7 +19,7 @@ pub use models::{error_code, Activation, ModelMeta, ModelReport, SceneStats, Uni
 pub use files::Attachment;
 pub use media::{MAX_MEDIA, MediaClip, MediaItem, MediaReport, MoviePlay, PlayParams, SoundInfo};
 pub use forms::{Field, Form, Widget};
-pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImages, PixelData};
+pub use images::{ExtractMode, ImageInfo, ImagePlacement, PageImageHit, PageImages, PixelData, hit_in};
 pub use labels::{NamedDestInfo, PageLabelInfo, PageLabelRangeInfo};
 pub use resources::{FontInfo, Layer, LayerConfig, LayerOrderNode};
 
@@ -41,6 +41,7 @@ pub struct Inspector {
     page_ids: HashMap<ObjectIdentifier, usize>,
     dests: OnceLock<HashMap<Vec<u8>, Dest>>,
     password: bool,
+    ocg_visibility: Option<Arc<hayro_interpret::OcgVisibility>>,
 }
 
 /// How the document is encrypted.
@@ -201,7 +202,7 @@ impl Inspector {
         let _ = (pages.get(0), pages.get(pages.len() - 1));
         pages.settle();
         let page_ids = pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i))).collect();
-        Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), password: password.is_some_and(|p| !p.is_empty()) })
+        Ok(Self { pdf: Arc::new(pdf), bytes, page_ids, dests: OnceLock::new(), password: password.is_some_and(|p| !p.is_empty()), ocg_visibility: None })
     }
 
     /// The parsed PDF shared by this inspector (for opening a `reader_core::Document` without
@@ -216,7 +217,15 @@ impl Inspector {
     pub fn from_engine(pdf: Arc<Pdf>) -> Self {
         let bytes = Arc::new(Bytes::Shared(pdf.data().clone()));
         let page_ids = pdf.pages().iter().enumerate().filter_map(|(i, p)| p.raw().obj_id().map(|id| (id, i))).collect();
-        Self { pdf, bytes, page_ids, dests: OnceLock::new(), password: false }
+        Self { pdf, bytes, page_ids, dests: OnceLock::new(), password: false, ocg_visibility: None }
+    }
+
+    /// Reading an open `reader_core::Document` with its current layer visibility: edits and
+    /// toggled layers match what the document currently renders.
+    pub fn from_document(doc: &reader_core::Document) -> Option<Self> {
+        let mut insp = Self::from_engine(doc.engine_pdf()?);
+        insp.ocg_visibility = doc.engine_ocg_visibility();
+        Some(insp)
     }
 
     pub fn page_count(&self) -> usize {

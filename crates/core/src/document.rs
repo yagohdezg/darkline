@@ -307,6 +307,13 @@ impl Document {
         self.inner.backend.engine_pdf()
     }
 
+    /// The engine's current optional-content (layer) visibility, so inspection of drawn page
+    /// content sees the exact layers currently shown.
+    #[doc(hidden)]
+    pub fn engine_ocg_visibility(&self) -> Option<std::sync::Arc<hayro_interpret::OcgVisibility>> {
+        self.inner.backend.engine_ocg_visibility()
+    }
+
     pub fn info(&self) -> DocInfo {
         self.inner.backend.info()
     }
