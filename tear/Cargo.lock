@@ -2377,7 +2377,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -2398,6 +2398,7 @@ dependencies = [
  "reader-ocr",
  "reader-ops",
  "reader-render-3d",
+ "reader-rune-view",
  "rune",
  "rune-kit",
  "rune-theme-opencode",
@@ -2561,6 +2562,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reader-rune-view"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "reader-core",
+ "rune",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "reader-scan"
 version = "0.1.0"
 dependencies = [
@@ -2596,6 +2608,7 @@ dependencies = [
  "reader-js",
  "reader-mcp",
  "reader-ops",
+ "reader-rune-view",
  "reader-scan",
  "serde",
  "serde_json",

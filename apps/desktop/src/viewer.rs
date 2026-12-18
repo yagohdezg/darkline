@@ -3,10 +3,11 @@
 
 use reader_i18n::t;
 use crate::app::App;
-use crate::tab::{BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, Tab, View};
-use crate::tiles::Shown;
-use reader_core::{Granularity, Point, Rect, Selection, TileKey, TileKind};
-use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, Spring, WheelEvent, el};
+use crate::tab::{BAR_REVEAL, BAR_STRIP, Tab, View};
+use reader_core::{Granularity, Point, Rect, Selection};
+use reader_rune_view::PdfViewTheme;
+use reader_rune_view::render::{PageLayer, page_el, scroll_bars_el};
+use rune::{Color, Cursor, Drag, El, GesturePhase, MagnifyEvent, Phase, PointerButton, PointerEvent, WheelEvent, el};
 use rune_kit::Kit;
 use std::sync::OnceLock;
 
@@ -41,122 +42,86 @@ fn selection() -> Color {
     crate::chrome::kit(false).c.bg_accent.alpha(0.28)
 }
 
-fn place(e: El, r: Rect) -> El {
-    e.absolute(r.x0, r.y0).size(r.width(), r.height())
-}
-
-/// One bitmap placed on its page at the current zoom.
-fn bitmap(key: &TileKey, s: &Shown, zoom: f32) -> El {
-    let k = zoom / key.scale();
-    // The layer generation is part of the name: a toggle's new tiles are drawn over the old
-    // ones for the moment both exist.
-    let name = match key.kind {
-        TileKind::Tile { col, row } => format!("t{}-{col}-{row}-{}", key.scale_q, key.layers),
-        TileKind::Preview => "preview".into(),
-    };
-    show(el().key(name).absolute(s.x as f32 * k, s.y as f32 * k).size(s.w as f32 * k, s.h as f32 * k), s)
-}
-
-fn show(e: El, s: &Shown) -> El {
-    match &s.px {
-        Some(px) => e.pixels(px),
-        None => e.fill(s.solid),
+/// Build the `reader-rune-view` theme matching the desktop kit and active theme colour.
+fn view_theme(k: &Kit, dark: bool) -> PdfViewTheme {
+    let i = ink();
+    PdfViewTheme {
+        canvas_bg: canvas(k, dark),
+        empty_bg: k.c.bg_base,
+        paper_bg: Color::WHITE,
+        page_border: None,
+        page_shadow: None,
+        selection: selection(),
+        search_hit: i.hit,
+        search_current: i.current,
+        scrollbar: k.c.text_faint.alpha(0.8),
+        scrollbar_hot: k.c.text_muted,
+        scrollbar_border: k.c.bg_base.alpha(0.5),
+        muted_text: i.failed,
+        primary_text: k.c.text_base,
+        focus_ring: k.c.border_focus,
+        accent: k.c.bg_accent,
+        ui_font: Some(k.ty.ui),
+        page_failed_label: t::page_failed().to_string(),
     }
 }
 
 /// Page `i` of `tab` as view `v` shows it; `focused`: the pane that takes markup and crop.
-fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, focused: bool) -> El {
+fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme, focused: bool) -> El {
     let l = &v.layout;
     let r = l.page_rect(i);
     let z = l.zoom;
     let grid = l.arrange.grid();
-    let mut e = k.elevate(el().key(format!("page-{i}")).absolute(r.x0, r.y0 - v.origin_y).size(r.width(), r.height()).fill(Color::WHITE), &k.elevation.raised);
-    // Moving to a new layout: from where it was drawn, on the render thread.
-    if let Some(f) = v.flip(i) {
-        e = e.origin(0.0, 0.0).live_offset(f.offset.smooth(f.spring)).live_scale(f.scale.smooth(f.spring)).live_opacity(f.opacity.smooth(f.spring));
-    }
-    let Some(doc) = &tab.doc else { return e };
-    let id = doc.id();
-    let generation = doc.layer_generation();
-    // This layout's preview at the layers now, or the one the page had: another layout's while
-    // it moves to this one (stretched), or the generation before a layer change until the new
-    // one lands (a toggle never flashes a placeholder).
-    let pk = crate::tiles::preview_key(l, id, i, generation);
-    let preview = app.tiles.get(&pk).or_else(|| {
-        app.tiles
-            .iter()
-            .filter(|(k, _)| k.doc == id && k.page as usize == i && k.kind == TileKind::Preview)
-            .max_by_key(|(k, _)| (k.layers, k.scale_q))
-            .map(|(_, s)| s)
-    });
-    if let Some(s) = preview {
-        e = e.child(show(el().absolute(0.0, 0.0).size(r.width(), r.height()), s));
-    } else if app.renderer.failed(&pk) {
-        e = e.child(el().key("failed").absolute(0.0, 0.0).size(r.width(), r.height()).center().child(rune::text(t::page_failed()).font(k.ty.ui).color(ink().failed)));
-    }
-    // A page leaving the view goes on its preview: no tiles or GPU scene for its way off.
-    if v.flip(i).is_some_and(|f| f.leaving) {
-        return e;
-    }
-    // Older layers' tiles first, then older zooms', the current ones over them (the grid has
-    // none). A layer change's new tiles paint over the old generation's as they land.
-    let current_q = TileKey::quantize(z * app.scale);
-    let mut tiles: Vec<(&TileKey, &Shown)> =
-        if grid { Vec::new() } else { app.tiles.iter().filter(|(k, _)| k.doc == id && k.page as usize == i && matches!(k.kind, TileKind::Tile { .. })).collect() };
-    tiles.sort_by_key(|(k, _)| (k.layers == generation, k.scale_q == current_q, match k.kind {
-        TileKind::Tile { col, row } => (row, col),
-        TileKind::Preview => (0, 0),
-    }));
-    for (k, s) in tiles {
-        e = e.child(bitmap(k, s, z));
-    }
-    // The GPU draws the page here once its scene is ready (over the preview); not in the grid.
-    if !grid
-        && let Some(g) = &app.gpu
-        && g.has(id, i)
-    {
-        e = e.child(crate::gpu::effect(id, i).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
-    }
-    // A playing video's picture over its poster, and a card where the PDF has none: page
-    // content, so the page's flips and pinch carry them (only the focused pane draws them; a
-    // player's frames can show in one place at a time).
-    if focused && !grid {
-        e = crate::media::page_content(app, doc, i, z, (r.width(), r.height()), e);
-    }
-    // Search hits, then the selection.
-    for (n, h) in tab.search.hits_on(i).iter().enumerate() {
-        let color = if tab.search.current == Some((i, n)) { ink().current } else { ink().hit };
-        for r in &h.rects {
-            e = e.child(place(el(), scale_rect(r, z).inflate(1.0, 1.0)).fill(color).radius(2.0));
-        }
-    }
-    if let Some(sel) = &v.selection
-        && let Some(tp) = doc.text_page(i).ok()
-        && let Some(range) = sel.page_range(i, tp.chars.len())
-    {
-        for r in tp.range_rects(range) {
-            e = e.child(place(el(), scale_rect(&r, z)).fill(selection()));
-        }
-    }
-    if grid {
-        e = grid_marks(tab, v, i, r, k, e);
-    }
-    // Comparing: what changed (compare.rs).
-    e = crate::compare::marks(app, tab, i, z, (r.width(), r.height()), k, e);
-    // A pointed-at comment's words; its marker is drawn over the page (`notes::layer`).
-    if !grid {
-        e = crate::edit::notes::outlines(app, doc, i, z, k, e);
-    }
-    if !focused {
-        return e;
-    }
-    // 3D models: each one's badge at rest, the open one in its place (nothing on a page without).
-    if !grid {
-        let top = v.scroll[1] - r.y0;
-        e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
-    }
-    let e = crate::edit::markup::overlay(app, i, z, k, e);
-    crate::edit::crop::overlay(app, i, z, k, e)
+    let ctx = PageLayer {
+        doc: tab.doc.as_ref(),
+        view: v,
+        page: i,
+        scale: app.scale,
+        tiles: &app.tiles,
+        renderer: &app.renderer,
+        gpu: app.gpu.as_ref(),
+        search: &tab.search,
+        theme,
+    };
+    page_el(
+        &ctx,
+        |root| k.elevate(root, &k.elevation.raised),
+        |e| {
+            // A playing video's picture over its poster, and a card where the PDF has none: page
+            // content, so the page's flips and pinch carry them (only the focused pane draws them).
+            if focused
+                && !grid
+                && let Some(doc) = &tab.doc
+            {
+                crate::media::page_content(app, doc, i, z, (r.width(), r.height()), e)
+            } else {
+                e
+            }
+        },
+        |mut e| {
+            if grid {
+                e = grid_marks(tab, v, i, r, k, e);
+            }
+            // Comparing: what changed (compare.rs).
+            e = crate::compare::marks(app, tab, i, z, (r.width(), r.height()), k, e);
+            // A pointed-at comment's words; its marker is drawn over the page (`notes::layer`).
+            if !grid
+                && let Some(doc) = &tab.doc
+            {
+                e = crate::edit::notes::outlines(app, doc, i, z, k, e);
+            }
+            if !focused {
+                return e;
+            }
+            // 3D models: each one's badge at rest, the open one in its place.
+            if !grid {
+                let top = v.scroll[1] - r.y0;
+                e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
+            }
+            let e = crate::edit::markup::overlay(app, i, z, k, e);
+            crate::edit::crop::overlay(app, i, z, k, e)
+        },
+    )
 }
 
 /// A grid page's number under it, and its ring: the page holding the current search hit in the
@@ -184,9 +149,7 @@ fn grid_selection(tab: &Tab, v: &View, i: usize, k: &Kit) -> Option<El> {
     Some(el().key(format!("sel-{i}")).absolute(r.x0 - 8.0, r.y0 - v.origin_y - 8.0).size(r.width() + 16.0, r.height() + crate::layout::LABEL + 12.0).radius(6.0).fill(k.c.pressed))
 }
 
-fn scale_rect(r: &Rect, z: f32) -> Rect {
-    Rect::new(r.x0 * z, r.y0 * z, r.x1 * z, r.y1 * z)
-}
+
 
 /// Where a view point lands: page and page-space point.
 fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
@@ -315,20 +278,9 @@ fn pan_drag(s: &mut App, d: &Drag, button: PointerButton, tx: &mut rune::Tx) -> 
 /// their edge or holds one, or, under the system's "always", whenever the content overflows.
 /// The pane's own handlers take the pointer for them (`bar_hover`, `bar_drag`), so they never
 /// stand between the pages and the wheel.
-fn scroll_bars(tab: &Tab, v: &View, k: &Kit) -> Option<El> {
+fn scroll_bars(tab: &Tab, v: &View, k: &Kit, dark: bool) -> Option<El> {
     tab.doc.as_ref()?;
-    let always = !rune::system_scroll_bars().is_overlay(rune::system_scroller_overlay());
-    let thumb = |i: usize| {
-        // On its strip or held, the thumb is wider and darker (the bars' order is down, across).
-        let a = 1 - i;
-        let hot = v.bar_hover == Some(a) || v.bar_press.is_some_and(|(p, _)| p == a);
-        let (w, fill) = if hot { (BAR_W_HOT, k.c.text_muted) } else { (BAR_W, k.c.text_faint.alpha(0.8)) };
-        let e = el().key(if i == 0 { "bar-y" } else { "bar-x" }).absolute(0.0, 0.0).live_rect(&v.bars[i]).radius(w * 0.5).fill(fill).border(1.0, k.c.bg_base.alpha(0.5));
-        // Approved exception to DESIGN.md's "nothing fades in": overlay scroll bars fade in and
-        // out as the system's own do.
-        if always { e } else { e.live_opacity(v.bars_shown.smooth(Spring::new(0.2, 0.0))) }
-    };
-    Some(el().key("bars").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(thumb(0)).child(thumb(1)))
+    Some(scroll_bars_el(v, &view_theme(k, dark)))
 }
 
 /// Whether a pane's pages have scroll bars to take the pointer: a document's, but not the new
@@ -337,18 +289,8 @@ fn bars_on(app: &App, tab: &Tab) -> bool {
     tab.doc.is_some() && !crate::compare::is_new(app, tab.id)
 }
 
-/// The scroll bar whose edge the view point (x, y) is within `reach` of: the vertical one's,
-/// along the right, before the horizontal one's, along the bottom; none for an axis the pages
-/// fit or while a pinch is in progress.
 fn bar_at(v: &View, viewport: [f32; 2], x: f32, y: f32, reach: f32) -> Option<usize> {
-    let [vw, vh] = viewport;
-    if v.pinch != 1.0 || !(0.0..=vw).contains(&x) || !(0.0..=vh).contains(&y) {
-        return None;
-    }
-    if x >= vw - reach && v.bar_track(1, viewport).is_some() {
-        return Some(1);
-    }
-    (y >= vh - reach && v.bar_track(0, viewport).is_some()).then_some(0)
+    v.bar_at(viewport, x, y, reach)
 }
 
 /// The pointer over a pane, before `nav::hover`: near a scroll bar's edge it brings an overlay
@@ -467,7 +409,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
             over.extend(crate::compare::change_map(app, k, dark, &t.view));
             over.extend(crate::compare::change_card(app, k, &t.view));
         }
-        None => over.extend(app.tab().and_then(|t| scroll_bars(t, &t.view, k))),
+        None => over.extend(app.tab().and_then(|t| scroll_bars(t, &t.view, k, dark))),
     }
     over.extend(crate::tools::grid_el(app, k));
     // Where the action happens: the pages selected in the sidebar get their strip; Drawing and
@@ -552,7 +494,7 @@ pub fn other_pane(app: &App, k: &Kit, dark: bool, side: usize) -> El {
     let shown = crate::split::other_view(app);
     let bars: Vec<El> = match shown {
         Some((t, v)) if crate::compare::is_new(app, t.id) => crate::compare::change_map(app, k, dark, v).into_iter().chain(crate::compare::change_card(app, k, v)).collect(),
-        _ => shown.and_then(|(t, v)| scroll_bars(t, v, k)).into_iter().collect(),
+        _ => shown.and_then(|(t, v)| scroll_bars(t, v, k, dark)).into_iter().collect(),
     };
     rune::col().key(format!("pane-body-{side}")).grow(1.0).w_full().min_h(0.0).child(pages(app, k, dark, Some(side), shown, false).dir(rune::Direction::Ltr)).children(bars)
 }
@@ -701,8 +643,9 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
     let pages = v.with_flips(vis);
     let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
     let mut media = Vec::new();
+    let theme = view_theme(k, dark);
     for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
-        world = world.child(page(app, tab, v, i, k, focused));
+        world = world.child(page(app, tab, v, i, k, &theme, focused));
         // Notes, as markers of one size in every frame, whatever the zoom (the pages leave
         // them out): over the page, not in it, so its scale doesn't stretch them. Media's
         // controls the same, over every page (nothing for a page without media).
@@ -724,6 +667,7 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tab::BAR_W_HOT;
 
     /// A document of `n` letter pages.
     fn pdf(n: usize) -> Vec<u8> {

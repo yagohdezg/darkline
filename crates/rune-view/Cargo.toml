@@ -1,0 +1,39 @@
+[package]
+name = "reader-rune-view"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Standalone, embeddable Rune PDF viewer widget for native desktop and Web/WASM."
+
+[features]
+# Minimal default: builds cleanly on both native and wasm32-unknown-unknown with CPU tiles.
+default = []
+# Multi-threaded tile rendering, search and background work (off on wasm32, which uses Rune's task queue).
+threads = ["reader-core/threads"]
+# Fallback to system fonts for non-embedded PDF fonts.
+system-fonts = ["reader-core/system-fonts"]
+# Optional GPU page compositor via reader-render-gpu (vello on wgpu). Automatically falls back to
+# CPU tiles when disabled or when the host Rune app does not attach a GPU compositor.
+gpu = ["dep:reader-render-gpu", "dep:blake3"]
+
+[dependencies]
+reader-core = { path = "../core", default-features = false }
+reader-render-gpu = { path = "../render-gpu", optional = true }
+rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = [
+    "a11y-tree", "cpu-boot", "layer-effects", "partial-damage", "retained-paint",
+] }
+blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
+tracing = "0.1.44"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+# Native desktop windowing features for running `examples/embed.rs`. Not compiled on wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "d525746df3cf35fdf6750bd2aba2d673360559ea", default-features = false, features = [
+    "desktop-shell", "embedded-fonts", "metal-backend", "metal-wgsl-compiler", "wayland-csd-title", "x11",
+] }

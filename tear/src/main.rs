@@ -31,6 +31,7 @@ mod presentation;
 mod reading;
 mod redaction;
 mod reduce;
+mod rune_view;
 mod scan;
 mod script_edits;
 mod selection;
@@ -40,7 +41,7 @@ mod text;
 mod updates;
 
 fn main() {
-    let tests = [desktop_ui::tests(), editing::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), selection::tests(), submit::tests(), tablet_tabs::tests(), updates::tests()].into_iter().flatten().collect();
+    let tests = [desktop_ui::tests(), editing::tests(), extensionless::tests(), forms::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), pdf3d::tests(), presentation::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), text::tests(), agent_tools::tests(), reading::tests(), scan::tests(), script_edits::tests(), selection::tests(), submit::tests(), tablet_tabs::tests(), updates::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);

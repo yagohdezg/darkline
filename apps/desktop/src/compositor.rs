@@ -19,45 +19,7 @@ use rune::wgpu;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// What a part of the frame besides the GPU pages paints: 3D viewports, and whatever comes next.
-pub trait Overlays {
-    /// Do the offscreen work into `f.encoder` this frame, before Rune's own pass opens, and say
-    /// what the frame paints besides the UI. `None` when there is nothing: the caller draws
-    /// Rune's default frame.
-    fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay>;
-
-    /// Paint slot `site` inside Rune's pass. True when it painted.
-    fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>) -> bool;
-}
-
-/// What `Overlays::prepare` found in the frame.
-#[derive(Clone, Copy, Debug)]
-pub struct Overlay {
-    /// Some slot paints: the frame needs Rune's pass even when the pages draw nothing.
-    pub draws: bool,
-    /// A slot's picture is new or changed: the frame is not the last one. Only the GPU page
-    /// path has a frame it could reuse; without it every frame is drawn whole.
-    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
-    pub fresh: bool,
-}
-
-/// Rune's default frame with the overlays in it, for the frames the pages draw nothing in.
-pub(crate) fn draw_ui(f: &mut rune::Frame<'_, App>, overlays: &mut dyn Overlays) {
-    let Some(overlay) = overlays.prepare(f) else {
-        f.draw_ui();
-        return;
-    };
-    if !overlay.draws {
-        f.draw_ui();
-        return;
-    }
-    let clear = f.rt.clear_color();
-    f.prepare_ui();
-    let (device, queue) = (f.device, f.queue);
-    f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-        overlays.draw(device, queue, pass, site);
-    });
-}
+pub use reader_rune_view::gpu::{Overlay, Overlays, draw_ui};
 
 /// The window's compositor.
 pub struct Compositor {
@@ -341,7 +303,7 @@ impl Scene3DGpu {
     }
 }
 
-impl Overlays for Scene3DGpu {
+impl Overlays<App> for Scene3DGpu {
     fn prepare(&mut self, f: &mut rune::Frame<'_, App>) -> Option<Overlay> {
         self.prepare_slots(f)
     }

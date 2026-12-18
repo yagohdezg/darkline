@@ -21,7 +21,7 @@ path = "src/main.rs"
 # can't do: `--no-default-features`.
 default = ["gpu", "threads", "fs", "system-fonts", "ocr-native", "printing", "scanner", "agents", "updates"]
 # The optional GPU page renderer, switched on at run time (`READER_GPU=1`, see src/gpu.rs).
-gpu = ["dep:reader-render-gpu", "dep:blake3"]
+gpu = ["reader-rune-view/gpu"]
 # A pseudo-language beside the real ones (accented, longer), to find words that are cut short.
 pseudo = ["reader-i18n/pseudo"]
 # Count allocations by what they're for (reader_core::memtag), printed with READER_TRACE. For
@@ -29,13 +29,13 @@ pseudo = ["reader-i18n/pseudo"]
 alloc-stats = []
 # Work on threads of the app's own, and the core's on all cores. Without it (the browser has no
 # threads) the same work runs between frames through Rune's task queue (src/background.rs).
-threads = ["reader-core/threads", "reader-ops/threads", "reader-export/threads"]
+threads = ["reader-core/threads", "reader-ops/threads", "reader-export/threads", "reader-rune-view/threads"]
 # Files by their paths: the Open and Save dialogs, recent files, the session, recovery journals,
 # the settings file, the log file, images saved beside an export, being the default PDF reader.
 # Without it files come and go as handles (the browser's file picker, drops and downloads).
 fs = ["rune/native-file-dialog", "reader-export/files"]
 # Text the document's fonts and the standard ones can't draw, in the system's fonts.
-system-fonts = ["reader-core/system-fonts", "reader-ops/system-fonts"]
+system-fonts = ["reader-core/system-fonts", "reader-ops/system-fonts", "reader-rune-view/system-fonts"]
 # Text recognition: Apple Vision, Windows OCR, PP-OCR with models on disk (src/ocr.rs).
 ocr-native = ["reader-core/ocr"]
 # The system's print dialogs and printers (src/print).
@@ -69,7 +69,8 @@ reader-mcp = { path = "../../crates/mcp", features = ["ws", "pdf"], optional = t
 # The interface's words in every language (crates/i18n).
 reader-i18n = { path = "../../crates/i18n" }
 tracing = "0.1.44"
-reader-render-gpu = { path = "../../crates/render-gpu", optional = true }
+# Embeddable Rune PDF viewport widget, layout, tile engine, and optional GPU page compositor.
+reader-rune-view = { path = "../../crates/rune-view", default-features = false }
 # 3D viewports (src/scene3d, src/compositor.rs): reader-3d's scenes on the same GPU device Rune draws
 # with, needing only wgpu::Features::empty(), so the browser build draws them too. Not behind
 # "gpu": READER_GPU=0 turns off the optional page renderer, not the 3D viewer.
@@ -97,8 +98,7 @@ zeroize = "1"
 # Updates are checked against the manifest's SHA-256 (src/updater); the version Windows' OCR
 # models take (below).
 sha2 = { version = "0.11", optional = true }
-# The GPU pipeline cache's checksum (gpu.rs; the same crate reader-core's OCR cache uses).
-blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
+
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
